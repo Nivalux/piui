@@ -443,10 +443,14 @@ export async function start() {
   } else server.stderr?.resume();
   await waitForServer();
 
+  const chromiumConfigHome = path.join(dir, "chromium-config");
+  fs.mkdirSync(chromiumConfigHome, { recursive: true });
+
   runner = await chromium.launch({
     executablePath: process.env.PIUI_CHROMIUM,
     timeout: 30000,
     args: ["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+    env: { ...process.env, XDG_CONFIG_HOME: chromiumConfigHome },
   });
   page = await runner.newPage({ viewport: { width: 1280, height: 800 } });
   // Nothing in this file may wait on a browser that stopped answering: playwright's own default
