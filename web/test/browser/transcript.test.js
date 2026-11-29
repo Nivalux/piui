@@ -475,6 +475,55 @@ test("older messages are painted on upward scroll without moving the reading pos
   }
 });
 
+test("a long chat ends on its newest line, and the arrow brings the reader back to it", { skip: blocked }, async () => {
+  await openFreshChat();
+  for (let turn = 0; turn < 8; turn += 1) await runTurn("make it tall");
+  await idle();
+
+  assert.ok((await gap()) < 5, `the follow left the reader above its newest line: ${await gap()}px`);
+  const tall = await height();
+
+  await page.evaluate(() => {
+    const box = /** @type {HTMLElement} */ (document.getElementById("transcript"));
+    box.scrollTop = 0;
+  });
+  await page.waitForSelector("#jump", { timeout: 3000 });
+
+  await page.click("#jump");
+  await page.waitForFunction(
+    () => {
+      const box = /** @type {HTMLElement} */ (document.getElementById("transcript"));
+      return box.scrollHeight - box.scrollTop - box.clientHeight < 5;
+    },
+    undefined,
+    { timeout: 4000 },
+  );
+
+  const newest = await page.evaluate(() => {
+    const box = /** @type {HTMLElement} */ (document.getElementById("transcript"));
+    const last = box.lastElementChild?.getBoundingClientRect();
+    const frame = box.getBoundingClientRect();
+    return {
+      gap: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight),
+      onScreen: !!last && last.bottom > frame.top && last.bottom <= frame.bottom + 40,
+    };
+  });
+  assert.ok(newest.onScreen, `the newest line is not on screen after the jump: ${JSON.stringify(newest)}`);
+  assert.equal(await page.locator("#jump").isVisible(), false, "there is nothing left to jump to");
+  assert.equal(
+    await height(),
+    tall,
+    "the chat is as tall at its end as it is at its start, so the jump had the true end to aim at",
+  );
+
+  /** @returns {Promise<number>} */
+  async function height() {
+    return /** @type {number} */ (
+      await page.evaluate(() => /** @type {HTMLElement} */ (document.getElementById("transcript")).scrollHeight)
+    );
+  }
+});
+
 test("the page threw nothing", { skip: blocked }, async () => {
   assert.deepEqual(crashes, []);
 });

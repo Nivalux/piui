@@ -243,8 +243,9 @@ let watched = null;
  */
 let pinned = Number.POSITIVE_INFINITY;
 
-/** Move the chat to its newest line, but only when it is not already there. */
+/** Move the chat to its newest line, but only when it is not already there and not behind a file. */
 function pinBottom() {
+  if (el.stream.hidden) return;
   const box = el.transcript;
   if (box.scrollHeight - box.scrollTop - box.clientHeight > 1) box.scrollTop = box.scrollHeight;
   pinned = box.scrollTop;
@@ -1221,6 +1222,7 @@ async function openTab(id) {
   state.follow = true;
   pinned = Number.POSITIVE_INFINITY;
   el.jump.hidden = true;
+  leftChat = null;
 
   state.views = [{ kind: "chat" }, ...terminalViews(id)];
   state.files = [];
@@ -3299,10 +3301,21 @@ function watchScroll() {
 
 function jumpToEnd() {
   const started = stopwatch();
-  pinBottom();
   state.follow = true;
   el.jump.hidden = true;
+  chaseEnd(12);
   took("jumpToEnd", started);
+}
+
+/**
+ * Pin the end again on the frames that follow a jump, because folds opening,
+ * code highlighting and pictures landing late all push the end further down.
+ *
+ * @param {number} frames
+ */
+function chaseEnd(frames) {
+  pinBottom();
+  if (frames > 0 && state.follow) requestAnimationFrame(() => chaseEnd(frames - 1));
 }
 
 /**
@@ -4453,6 +4466,27 @@ function closeView(index) {
 }
 
 /**
+ * The line the chat was left on when a file took the middle, and nothing while
+ * the chat is what the reader is looking at.
+ */
+let leftChat = /** @type {number | null} */ (null);
+
+/** Put the reader back on the line they left the chat on, once it is laid out again. */
+function backToChat() {
+  if (leftChat === null) return;
+  const top = leftChat;
+  leftChat = null;
+  requestAnimationFrame(() => {
+    if (state.follow) {
+      pinBottom();
+      return;
+    }
+    pinned = Number.POSITIVE_INFINITY;
+    el.transcript.scrollTop = top;
+  });
+}
+
+/**
  * Show one of the views in the main area. A file takes the middle entirely:
  * the composer sends to the chat, so leaving it under a file would promise that
  * a message lands in the file.
@@ -4465,6 +4499,7 @@ function showView(index) {
 
   const view = state.views[state.activeView];
   const chat = !view || view.kind === "chat";
+  if (!chat && !el.stream.hidden) leftChat = el.transcript.scrollTop;
   el.stream.hidden = !chat;
   el.composer.hidden = !chat;
   el.fileView.hidden = chat || view?.kind === "terminal";
@@ -4472,6 +4507,7 @@ function showView(index) {
   renderViews();
 
   renderFooter();
+  if (chat) backToChat();
 
   if (view?.kind === "terminal") return showShell(view.shell);
   if (!chat && document.activeElement instanceof HTMLElement) document.activeElement.blur();

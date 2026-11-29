@@ -951,6 +951,56 @@ test("a staged file opened under working changes shows the staged patch", { skip
   }
 });
 
+test("a file read from the panel leaves the chat on the line it was on", { skip: blocked || noGit }, async () => {
+  await openProjectChat(gitProject);
+  await showPanel(true);
+  await page.click("#panel-files-tab");
+  for (let turn = 0; turn < 4; turn += 1) await runTurn("make it tall");
+
+  const room = await page.evaluate(() => {
+    const box = /** @type {HTMLElement} */ (document.getElementById("transcript"));
+    box.scrollTop = Math.round((box.scrollHeight - box.clientHeight) / 2);
+    return box.scrollHeight - box.clientHeight;
+  });
+  assert.ok(room > 400, `the chat left nothing to scroll: ${room}`);
+  const left = await reading();
+
+  await page.locator("#file-list .file-row", { hasText: "notes.md" }).first().click();
+  await page.waitForFunction(
+    () => /** @type {HTMLElement} */ (document.getElementById("file-view")).hidden !== true,
+    undefined,
+    { timeout: 10000 },
+  );
+  await page.locator(".view-close").first().click();
+  await page.waitForFunction(
+    () => /** @type {HTMLElement} */ (document.getElementById("stream")).hidden !== true,
+    undefined,
+    { timeout: 10000 },
+  );
+  const back = await reading();
+
+  assert.ok(Math.abs(back.top - left.top) < 5, `the chat moved from ${left.top} to ${back.top} while a file was read`);
+  assert.equal(back.offered, true, "the way back to the newest line stays offered");
+
+  /** Where the reader sits in the chat, and whether the arrow offers the way back. */
+  async function reading() {
+    return /** @type {{top: number, offered: boolean}} */ (
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => {
+              const box = /** @type {HTMLElement} */ (document.getElementById("transcript"));
+              resolve({
+                top: Math.round(box.scrollTop),
+                offered: document.getElementById("jump")?.hidden !== true,
+              });
+            }),
+          ),
+      )
+    );
+  }
+});
+
 test("the page threw nothing", { skip: blocked }, async () => {
   assert.deepEqual(crashes, []);
 });
