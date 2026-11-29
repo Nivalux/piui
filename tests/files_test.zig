@@ -18,12 +18,14 @@ test "a listing walks the tree and leaves the machine-made folders out" {
 
     try root.dir.createDirPath(io, "src/deep");
     try root.dir.createDirPath(io, "node_modules/pkg");
+    try root.dir.createDirPath(io, "zig-pkg/dep/src");
     try root.dir.createDirPath(io, "zig-out/bin");
     try root.dir.createDirPath(io, ".git/objects");
     try root.dir.writeFile(io, .{ .sub_path = "readme.md", .data = "# hi\n" });
     try root.dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = "fn main() {}\n" });
     try root.dir.writeFile(io, .{ .sub_path = "src/deep/note.md", .data = "note\n" });
     try root.dir.writeFile(io, .{ .sub_path = "node_modules/pkg/index.js", .data = "x" });
+    try root.dir.writeFile(io, .{ .sub_path = "zig-pkg/dep/src/lib.zig", .data = "x" });
     try root.dir.writeFile(io, .{ .sub_path = ".git/config", .data = "x" });
 
     var buffer: [4096]u8 = undefined;
@@ -37,6 +39,49 @@ test "a listing walks the tree and leaves the machine-made folders out" {
     const capped = try files.list(a, io, base, 2);
     try testing.expectEqual(@as(usize, 2), capped.files.len);
     try testing.expect(capped.truncated);
+}
+
+test "one enormous folder leaves the rest of the project listed" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var root = std.testing.tmpDir(.{});
+    defer root.cleanup();
+
+    try root.dir.createDirPath(io, "src");
+    try root.dir.createDirPath(io, "big");
+    try root.dir.writeFile(io, .{ .sub_path = "readme.md", .data = "# hi\n" });
+    try root.dir.writeFile(io, .{ .sub_path = "src/main.zig", .data = "fn main() {}\n" });
+    for (0..files.max_per_dir + 100) |n| {
+        var name: [32]u8 = undefined;
+        const file = std.fmt.bufPrint(&name, "big/generated{d}.txt", .{n}) catch unreachable;
+        try root.dir.writeFile(io, .{ .sub_path = file, .data = "x" });
+    }
+
+    var buffer: [4096]u8 = undefined;
+    const length = root.dir.realPath(io, &buffer) catch return error.SkipZigTest;
+    const base = buffer[0..length];
+
+    const listing = try files.list(a, io, base, 4000);
+    try testing.expect(listing.truncated);
+
+    var deep: usize = 0;
+    var seen_readme = false;
+    var seen_main = false;
+    for (listing.files) |entry| {
+        if (std.mem.startsWith(u8, entry.path, "big/")) deep += 1;
+        if (std.mem.eql(u8, entry.path, "readme.md")) seen_readme = true;
+        if (std.mem.eql(u8, entry.path, "src/main.zig")) seen_main = true;
+    }
+
+    try testing.expectEqual(files.max_per_dir, deep);
+    try testing.expect(seen_readme);
+    try testing.expect(seen_main);
 }
 
 test "a read returns the file and says when it stopped short" {

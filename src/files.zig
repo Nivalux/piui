@@ -7,10 +7,11 @@ pub const max_read_bytes = 512 * 1024;
 pub const max_list = 4000;
 
 const max_depth = 12;
+pub const max_per_dir = 1000;
 
 /// Folders that are machine-made and never interesting to read. Dot folders are skipped on their
 /// own, so `.git` and `.zig-cache` need no mention here.
-const skip = [_][]const u8{ "node_modules", "zig-cache", "zig-out", "__pycache__", "target", "dist" };
+const skip = [_][]const u8{ "node_modules", "zig-cache", "zig-out", "zig-pkg", "__pycache__", "target", "dist" };
 
 pub const Error = std.mem.Allocator.Error || error{ NotFound, NotFile, Outside };
 
@@ -32,38 +33,59 @@ pub const Content = struct {
     binary: bool,
 };
 
-/// Every readable file under `root`, relative to it and sorted, capped at `cap`. A folder that
-/// cannot be opened is passed over: a project full of sockets and mount points still lists what is
-/// readable in it.
+/// Every readable file under `root`, relative to it and sorted, capped at `cap`, with the folders
+/// nearest the top served first so one enormous folder cannot crowd the rest of the project out.
 pub fn list(a: std.mem.Allocator, io: Io, root: []const u8, cap: usize) !Listing {
     if (root.len == 0 or root[0] != '/') return error.NotFound;
-
-    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return error.NotFound;
-    defer dir.close(io);
 
     var found: std.ArrayListUnmanaged(Entry) = .empty;
     errdefer found.deinit(a);
     var truncated = false;
 
-    walk(a, io, dir, "", 0, cap, &found, &truncated);
+    var queue: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer {
+        for (queue.items) |folder| a.free(folder);
+        queue.deinit(a);
+    }
+    try queue.append(a, "");
+
+    var head: usize = 0;
+    while (head < queue.items.len and !truncated) {
+        const folder = queue.items[head];
+        head += 1;
+        const path = if (folder.len == 0)
+            a.dupe(u8, root) catch return error.OutOfMemory
+        else
+            std.mem.concat(a, u8, &.{ root, "/", folder }) catch return error.OutOfMemory;
+        defer a.free(path);
+
+        var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch continue;
+        defer dir.close(io);
+        readDir(a, io, dir, folder, &queue, &found, cap, &truncated);
+    }
+
     std.sort.block(Entry, found.items, {}, earlier);
     return .{ .root = root, .files = found.items, .truncated = truncated };
 }
 
-fn walk(
+/// One folder: its files join `found`, its folders join `queue` to be read next. A folder that
+/// cannot be opened is passed over, so a project full of sockets and mount points still lists what
+/// is readable in it.
+fn readDir(
     a: std.mem.Allocator,
     io: Io,
     dir: Io.Dir,
     prefix: []const u8,
-    depth: usize,
-    cap: usize,
+    queue: *std.ArrayListUnmanaged([]const u8),
     found: *std.ArrayListUnmanaged(Entry),
+    cap: usize,
     truncated: *bool,
 ) void {
-    if (depth >= max_depth) return;
+    if (std.mem.count(u8, prefix, "/") >= max_depth) return;
 
     var iterator = dir.iterate();
-    while (!truncated.*) {
+    var taken: usize = 0;
+    while (taken < max_per_dir) {
         const item = iterator.next(io) catch break;
         const item_ = item orelse break;
         const name = item_.name;
@@ -76,21 +98,36 @@ fn walk(
             std.mem.join(a, "/", &.{ prefix, name }) catch return;
 
         if (isDirectory(dir, io, name, item_.kind)) {
-            var sub = dir.openDir(io, name, .{ .iterate = true }) catch continue;
-            defer sub.close(io);
-            walk(a, io, sub, path, depth + 1, cap, found, truncated);
+            taken += 1;
+            queue.append(a, path) catch {
+                a.free(path);
+                truncated.* = true;
+                return;
+            };
             continue;
         }
 
-        if (!isPlainFile(dir, io, name, item_.kind)) continue;
+        if (!isPlainFile(dir, io, name, item_.kind)) {
+            a.free(path);
+            continue;
+        }
+
+        taken += 1;
         if (found.items.len >= cap) {
+            a.free(path);
             truncated.* = true;
             return;
         }
         found.append(a, .{ .path = path }) catch {
+            a.free(path);
             truncated.* = true;
             return;
         };
+    }
+
+    if (taken >= max_per_dir) {
+        const more = iterator.next(io) catch null;
+        if (more != null) truncated.* = true;
     }
 }
 
