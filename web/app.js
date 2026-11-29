@@ -4569,6 +4569,20 @@ async function showFile(path) {
   renderFile(content);
 }
 
+/**
+ * Which files are written to be read rather than executed.
+ *
+ * @param {string} path
+ */
+function isProse(path) {
+  return /\.(md|markdown|mdx)$/i.test(path);
+}
+
+/** The markdown files this reader asked to see as lines of text instead.
+ *
+ * @type {Set<string>} */
+const proseAsText = new Set();
+
 /** @param {FileContent} content */
 function renderFile(content) {
   const meta = sizeOf(content.size) + (content.truncated ? " · first 512 kB" : "");
@@ -4579,12 +4593,30 @@ function renderFile(content) {
   };
   const patch = element("button", "file-copy", "see diff");
   patch.onclick = () => openDiffView(content.path, false);
-  el.fileHead.replaceChildren(span(content.path, "file-path"), span(meta, "file-meta"), patch, head);
+
+  const prose = isProse(content.path) && !content.binary;
+  const asText = proseAsText.has(content.path);
+  const toggle = element("button", "file-copy", asText ? "rendered" : "source");
+  toggle.onclick = () => {
+    if (asText) proseAsText.delete(content.path);
+    else proseAsText.add(content.path);
+    renderFile(content);
+  };
+
+  el.fileHead.replaceChildren(
+    span(content.path, "file-path"),
+    span(meta, "file-meta"),
+    ...(prose ? [toggle] : []),
+    patch,
+    head,
+  );
 
   if (content.binary) {
     el.fileBody.replaceChildren(element("div", "file-empty", "a binary file — nothing to show"));
     return;
   }
+
+  if (prose && !asText) return renderProse(content);
 
   const { lines, rest } = numberLines(content.text);
   const fragment = document.createDocumentFragment();
@@ -4598,7 +4630,24 @@ function renderFile(content) {
 }
 
 /**
- * The patch of one file, read from git rather than from the file.
+ * A markdown file read as prose, in the dress an answer wears.
+ *
+ * @param {FileContent} content
+ */
+function renderProse(content) {
+  const box = element("div", "md file-markdown");
+  box.append(markdownNode(parseMarkdown(content.text)));
+  for (const fence of /** @type {HTMLElement[]} */ (Array.from(box.querySelectorAll("pre.md-code")))) {
+    fenceCopy(fence);
+  }
+  el.fileBody.replaceChildren(box);
+  if (content.truncated) el.fileBody.append(element("div", "file-more", "the rest of the file is not shown"));
+}
+
+/**
+ * The patch of one file, read from git rather than from the file. A file that is staged and left
+ * alone after that has nothing to say about the working tree, so the other base is asked before the
+ * reader is told there is nothing to see.
  *
  * @param {string} path
  */
@@ -4608,27 +4657,55 @@ async function showFileDiff(path) {
   el.fileBody.replaceChildren(element("div", "file-empty", id ? "reading…" : "no chat is open"));
   if (!id) return;
 
-  const url = `/api/git/diff?id=${encodeURIComponent(id)}&base=${encodeURIComponent(state.base)}&path=${encodeURIComponent(path)}`;
+  const first = await readDiff(id, path, state.base);
+  let parsed = parseDiff(first.text);
+  let note = "";
 
-  let text = "";
-  let trouble = "";
-  try {
-    text = await (await request(url)).text();
-  } catch (error) {
-    trouble = gitHint(error instanceof Error ? error.message : String(error)) ?? "the patch could not be read";
+  const other = state.base === "working" ? "staged" : state.base === "staged" ? "working" : "";
+  if (other.length > 0 && parsed.length === 0) {
+    const instead = await readDiff(id, path, other);
+    if (instead.text.length > 0) {
+      parsed = parseDiff(instead.text);
+      note =
+        other === "staged"
+          ? "the staged patch · nothing changed since it was staged"
+          : "the working patch · nothing is staged for this file";
+    }
   }
 
   const shown = state.views[state.activeView];
   if (id !== state.active || shown?.kind !== "diff" || shown.path !== path) return;
-  if (trouble.length > 0) {
-    el.fileBody.replaceChildren(element("div", "file-empty", trouble));
+  if (first.trouble.length > 0) {
+    el.fileBody.replaceChildren(element("div", "file-empty", first.trouble));
     return;
   }
-  renderDiffView(path, parseDiff(text));
+  renderDiffView(path, parsed, note);
 }
 
-/** @param {string} path @param {import("./diff.js").FileDiff[]} parsed */
-function renderDiffView(path, parsed) {
+/**
+ * @param {string} id
+ * @param {string} path
+ * @param {string} base
+ * @returns {Promise<{text: string, trouble: string}>}
+ */
+async function readDiff(id, path, base) {
+  const url = `/api/git/diff?id=${encodeURIComponent(id)}&base=${encodeURIComponent(base)}&path=${encodeURIComponent(path)}`;
+  try {
+    return { text: await (await request(url)).text(), trouble: "" };
+  } catch (error) {
+    return {
+      text: "",
+      trouble: gitHint(error instanceof Error ? error.message : String(error)) ?? "the patch could not be read",
+    };
+  }
+}
+
+/**
+ * @param {string} path
+ * @param {import("./diff.js").FileDiff[]} parsed
+ * @param {string} [note] what this patch really is compared to
+ */
+function renderDiffView(path, parsed, note = "") {
   const file = parsed.find((entry) => entry.path === path) ?? parsed[0];
   const open = element("button", "file-copy", "open file");
   open.onclick = () => openFileView(path, false);
@@ -4646,7 +4723,13 @@ function renderDiffView(path, parsed) {
     await navigator.clipboard.writeText(file.patch).catch(() => {});
     toast("patch copied");
   };
-  el.fileHead.replaceChildren(span(path, "file-path"), span(`+${file.adds} −${file.dels}`, "file-meta"), open, copy);
+  el.fileHead.replaceChildren(
+    span(path, "file-path"),
+    span(`+${file.adds} −${file.dels}`, "file-meta"),
+    ...(note.length > 0 ? [span(note, "file-note")] : []),
+    open,
+    copy,
+  );
 
   const fragment = document.createDocumentFragment();
   for (const hunk of file.hunks) {

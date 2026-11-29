@@ -866,6 +866,91 @@ test("a short title bar takes room off the title, not off the branch counts", { 
   }
 });
 
+test("a markdown file in the folder is read as prose, and as lines on request", {
+  skip: blocked || noGit,
+}, async () => {
+  fs.writeFileSync(path.join(gitProject, "prose.md"), "# A heading\n\nsome **bold** words\n");
+
+  await openProjectChat(gitProject);
+  await showPanel(true);
+  await page.click("#panel-files-tab");
+  await page.waitForFunction(
+    () => [...document.querySelectorAll("#file-list .file-row")].some((row) => row.textContent?.includes("prose.md")),
+    undefined,
+    { timeout: 30000 },
+  );
+  await page.locator("#file-list .file-row", { hasText: "prose.md" }).first().click();
+  await page.waitForFunction(
+    () => {
+      const body = document.getElementById("file-body");
+      return body !== null && body.childElementCount > 0 && !body.textContent?.includes("reading…");
+    },
+    undefined,
+    { timeout: 15000 },
+  );
+
+  const prose = await page.evaluate(
+    () =>
+      /** @type {{heading: string|null, bold: string|null, lines: number}} */ ({
+        heading: document.querySelector("#file-body .md h1")?.textContent ?? null,
+        bold: document.querySelector("#file-body .md strong")?.textContent ?? null,
+        lines: document.querySelectorAll("#file-body .code-line").length,
+      }),
+  );
+  assert.equal(prose.heading, "A heading", "the heading is a heading");
+  assert.equal(prose.bold, "bold", "and the stars mean weight rather than stars");
+  assert.equal(prose.lines, 0, "prose is not painted as numbered source lines");
+
+  await page.locator("#file-head .file-copy", { hasText: "source" }).click();
+  const source = await page.evaluate(
+    () =>
+      /** @type {{lines: (string|null)[], marks: number}} */ ({
+        lines: [...document.querySelectorAll("#file-body .code-line .lc")].map((row) => row.textContent),
+        marks: document.querySelectorAll("#file-body .md").length,
+      }),
+  );
+  assert.deepEqual(source.lines, ["# A heading", " ", "some **bold** words"], "the text as it stands");
+  assert.equal(source.marks, 0, "and nothing rendered while the text is shown");
+
+  await page.locator("#file-head .file-copy", { hasText: "rendered" }).click();
+  assert.ok(await page.locator("#file-body .md h1").isVisible(), "and back to prose");
+});
+
+test("a staged file opened under working changes shows the staged patch", { skip: blocked || noGit }, async () => {
+  fs.writeFileSync(path.join(gitProject, "staged-only.md"), "kept\nstaged away\n");
+  git(gitProject, ["add", "staged-only.md"]);
+
+  try {
+    await openProjectChat(gitProject);
+    await showPanel(true);
+    await page.click("#panel-diff-tab");
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll("#diff-body .st-row")].some((row) => row.textContent?.includes("staged-only.md")),
+      undefined,
+      { timeout: 30000 },
+    );
+
+    await page.locator("#diff-body .st-row", { hasText: "staged-only.md" }).click();
+    await page.waitForFunction(() => document.querySelectorAll("#file-body .row").length > 0, undefined, {
+      timeout: 15000,
+    });
+
+    const patch = await page.evaluate(
+      () =>
+        /** @type {{added: (string|null)[], note: string}} */ ({
+          added: [...document.querySelectorAll("#file-body .row.add .code")].map((cell) => cell.textContent),
+          note: document.querySelector("#file-head .file-note")?.textContent ?? "",
+        }),
+    );
+    assert.deepEqual(patch.added, ["kept", "staged away"], "the staged lines are shown rather than nothing");
+    assert.match(patch.note, /staged/i, "and the panel says which patch this is");
+  } finally {
+    git(gitProject, ["reset", "-q", "--", "staged-only.md"]);
+    fs.rmSync(path.join(gitProject, "staged-only.md"), { force: true });
+  }
+});
+
 test("the page threw nothing", { skip: blocked }, async () => {
   assert.deepEqual(crashes, []);
 });

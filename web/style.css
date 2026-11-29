@@ -780,6 +780,21 @@ pre,
   min-width: 0;
 }
 
+/* A markdown file read as prose wears the dress an answer wears, at reading
+   size rather than at log size. */
+.file-markdown {
+  padding: 2px 16px 12px;
+  font: 13px / 1.6 var(--sans);
+}
+
+.file-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-dim);
+}
+
 .top {
   display: flex;
   align-items: center;
