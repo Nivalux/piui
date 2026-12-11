@@ -41,6 +41,7 @@ pub fn list(a: std.mem.Allocator, io: Io, root: []const u8, cap: usize) !Listing
     var found: std.ArrayListUnmanaged(Entry) = .empty;
     errdefer found.deinit(a);
     var truncated = false;
+    var full = false;
 
     var queue: std.ArrayListUnmanaged([]const u8) = .empty;
     defer {
@@ -50,7 +51,7 @@ pub fn list(a: std.mem.Allocator, io: Io, root: []const u8, cap: usize) !Listing
     try queue.append(a, "");
 
     var head: usize = 0;
-    while (head < queue.items.len and !truncated) {
+    while (head < queue.items.len and !full) {
         const folder = queue.items[head];
         head += 1;
         const path = if (folder.len == 0)
@@ -61,7 +62,7 @@ pub fn list(a: std.mem.Allocator, io: Io, root: []const u8, cap: usize) !Listing
 
         var dir = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch continue;
         defer dir.close(io);
-        readDir(a, io, dir, folder, &queue, &found, cap, &truncated);
+        readDir(a, io, dir, folder, &queue, &found, cap, &truncated, &full);
     }
 
     std.sort.block(Entry, found.items, {}, earlier);
@@ -80,6 +81,7 @@ fn readDir(
     found: *std.ArrayListUnmanaged(Entry),
     cap: usize,
     truncated: *bool,
+    full: *bool,
 ) void {
     if (std.mem.count(u8, prefix, "/") >= max_depth) return;
 
@@ -102,6 +104,7 @@ fn readDir(
             queue.append(a, path) catch {
                 a.free(path);
                 truncated.* = true;
+                full.* = true;
                 return;
             };
             continue;
@@ -116,11 +119,13 @@ fn readDir(
         if (found.items.len >= cap) {
             a.free(path);
             truncated.* = true;
+            full.* = true;
             return;
         }
         found.append(a, .{ .path = path }) catch {
             a.free(path);
             truncated.* = true;
+            full.* = true;
             return;
         };
     }
