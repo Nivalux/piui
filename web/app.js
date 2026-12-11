@@ -164,8 +164,8 @@ for (const [key, id] of Object.entries(ids)) {
 
 /**
  * @type {{tabs: TabInfo[], active: string | null, shells: ShellInfo[], sessions: SessionEntry[], commands: Command[], ui: Ui,
- *   base: string, model: string, modelKey: string, models: PiModel[], thinking: string, thinkingDefault: string,
- *   thinkingLevels: string[], thinkingChoice: string, connected: boolean, queued: number, offline: boolean,
+ *   base: string, model: string, modelKey: string, models: PiModel[], thinking: string,
+ *   thinkingLevels: string[], connected: boolean, queued: number, offline: boolean,
  *   build: string,
  *   context: {used: number, size: number}, follow: boolean,
  *   views: View[], activeView: number, panel: "diff" | "files",
@@ -187,9 +187,7 @@ const state = {
   modelKey: "",
   models: [],
   thinking: "",
-  thinkingDefault: "",
   thinkingLevels: [],
-  thinkingChoice: "default",
   connected: false,
   /** How many messages Pi is still holding for the chat in view. */
   queued: 0,
@@ -1240,9 +1238,7 @@ async function openTab(id) {
   state.models = [];
   state.context = { used: 0, size: 0 };
   state.thinking = "";
-  state.thinkingDefault = "";
   state.thinkingLevels = [];
-  state.thinkingChoice = "default";
 
   connect(id);
   render();
@@ -1442,7 +1438,6 @@ function handle(frame, from) {
 
   if (frame.type === "thinking_level_changed" && typeof frame.level === "string") {
     state.thinking = frame.level;
-    if (state.thinkingChoice !== "default") state.thinkingChoice = frame.level;
     renderPickers();
   }
 
@@ -1568,9 +1563,7 @@ function response(frame) {
     state.model = model ? modelLabel(model) : "";
     state.modelKey = model ? modelKey(model) : "";
 
-    const level = typeof data.thinkingLevel === "string" ? data.thinkingLevel : "";
-    state.thinking = level;
-    if (!state.thinkingDefault) state.thinkingDefault = level;
+    state.thinking = typeof data.thinkingLevel === "string" ? data.thinkingLevel : "";
 
     // Pi counts what it is still holding. A page that reloaded mid-run never saw
     // those messages go in and would otherwise have no way of asking for them
@@ -4038,7 +4031,7 @@ function renderPickers() {
 
   const levels = state.thinkingLevels.length > 0 ? state.thinkingLevels : [state.thinking].filter(Boolean);
   const options = levels.map((level) => /** @type {[string, string]} */ ([level, level]));
-  fill(el.thinking, [["default", "default"], ...options], state.thinkingChoice, ready);
+  fill(el.thinking, options, state.thinking, ready);
   el.thinking.title = state.thinking ? `thinking: ${state.thinking}` : "Thinking level";
 
   // The row of the chat that is open names its model, so a new model is a new
@@ -4073,7 +4066,6 @@ async function pickModel() {
 
   state.model = modelLabel(model);
   state.modelKey = modelKey(model);
-  state.thinkingChoice = "default";
   renderPickers();
 
   await sendCommand({ type: "set_model", provider: model.provider ?? "", modelId: model.id });
@@ -4082,10 +4074,7 @@ async function pickModel() {
 
 function pickThinking() {
   const wanted = el.thinking.value;
-  state.thinkingChoice = wanted;
-
-  const level = wanted === "default" ? state.thinkingDefault : wanted;
-  if (level && level !== state.thinking) void sendCommand({ type: "set_thinking_level", level });
+  if (wanted && wanted !== state.thinking) void sendCommand({ type: "set_thinking_level", level: wanted });
   else renderPickers();
 }
 
